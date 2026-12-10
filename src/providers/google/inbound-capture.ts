@@ -1,4 +1,6 @@
 export interface GoogleInboundLegCapture {
+  airline?: string | null;
+  price?: number;
   departureTime?: string;
   arrivalTime?: string;
 }
@@ -32,6 +34,12 @@ export function extractGoogleInboundLegCapture(
       return null;
     }
     return {
+      ...(typeof parsed.airline === "string" || parsed.airline === null
+        ? { airline: parsed.airline }
+        : {}),
+      ...(typeof parsed.price === "number" && Number.isSafeInteger(parsed.price) && parsed.price > 0
+        ? { price: parsed.price }
+        : {}),
       ...(typeof parsed.departureTime === "string"
         ? { departureTime: parsed.departureTime }
         : {}),

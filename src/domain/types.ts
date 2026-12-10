@@ -7,6 +7,7 @@ export interface FlexibleSearchRequest {
   departureWeekdays: number[];
   returnWeekdays: number[];
   airline?: string;
+  source?: "google" | "naver";
 }
 
 export interface DatePair {

@@ -17,22 +17,22 @@ export interface PairMerge {
 
 export function mergePair(
   pair: DatePair,
-  google: CellOutcome,
-  naver: CellOutcome,
+  google: CellOutcome | null,
+  naver: CellOutcome | null,
   now: () => string,
 ): PairMerge {
-  if (google.kind === "cancelled" || naver.kind === "cancelled") {
+  if (google?.kind === "cancelled" || naver?.kind === "cancelled") {
     throw new Error("cancelled pair cannot be merged");
   }
 
-  const googleQuote = google.kind === "success" ? google.quote : null;
-  const naverQuote = naver.kind === "success" ? naver.quote : null;
+  const googleQuote = google?.kind === "success" ? google.quote : null;
+  const naverQuote = naver?.kind === "success" ? naver.quote : null;
   const errors: JobError[] = [];
 
-  if (google.kind === "failure") {
+  if (google?.kind === "failure") {
     errors.push(google.error);
   }
-  if (naver.kind === "failure") {
+  if (naver?.kind === "failure") {
     errors.push(naver.error);
   }
 

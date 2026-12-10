@@ -11,7 +11,7 @@ Google 항공편과 네이버 항공권에서 날짜를 유연하게 조합해 �
 Node.js 20 이상인 지원 중 LTS 버전을 설치합니다. 배포된 패키지를 사용할 때는 Git 복제나 소스 빌드가 필요하지 않습니다.
 
 ```bash
-npx -y search-way@1.0.0 setup
+npx -y search-way@1.1.0 setup
 ```
 
 Google 항공편 검색용 Playwright Chromium을 준비하고, 네이버 검색용 Google Chrome이 없을 때만 설치합니다. Chrome 설치에는 관리자 권한이 필요할 수 있습니다. Linux에서는 `setup --with-deps`로 시스템 라이브러리도 설치할 수 있습니다. Windows PowerShell 실행 정책에 막히면 `npx` 대신 `npx.cmd`를 사용합니다.
@@ -25,7 +25,7 @@ Google 항공편 검색용 Playwright Chromium을 준비하고, 네이버 검색
   "mcpServers": {
     "search-way": {
       "command": "cmd",
-      "args": ["/c", "npx", "-y", "search-way@1.0.0"]
+      "args": ["/c", "npx", "-y", "search-way@1.1.0"]
     }
   }
 }
@@ -38,7 +38,7 @@ Google 항공편 검색용 Playwright Chromium을 준비하고, 네이버 검색
   "mcpServers": {
     "search-way": {
       "command": "npx",
-      "args": ["-y", "search-way@1.0.0"]
+      "args": ["-y", "search-way@1.1.0"]
     }
   }
 }
@@ -50,12 +50,12 @@ Google 항공편 검색용 Playwright Chromium을 준비하고, 네이버 검색
 
 | 명령 | 설명 |
 | --- | --- |
-| `npx -y search-way@1.0.0` | MCP 서버 실행. 보통 MCP 앱이 자동 호출 |
-| `npx -y search-way@1.0.0 setup` | 검색용 브라우저 설치 및 확인 |
-| `npx -y search-way@1.0.0 setup --with-deps` | Linux 시스템 라이브러리까지 설치 |
-| `npx -y search-way@1.0.0 config` | 현재 운영체제용 MCP 설정 출력 |
-| `npx -y search-way@1.0.0 --help` | 도움말 |
-| `npx -y search-way@1.0.0 --version` | 패키지 버전 |
+| `npx -y search-way@1.1.0` | MCP 서버 실행. 보통 MCP 앱이 자동 호출 |
+| `npx -y search-way@1.1.0 setup` | 검색용 브라우저 설치 및 확인 |
+| `npx -y search-way@1.1.0 setup --with-deps` | Linux 시스템 라이브러리까지 설치 |
+| `npx -y search-way@1.1.0 config` | 현재 운영체제용 MCP 설정 출력 |
+| `npx -y search-way@1.1.0 --help` | 도움말 |
+| `npx -y search-way@1.1.0 --version` | 패키지 버전 |
 
 ## 검색 방법
 
@@ -87,7 +87,8 @@ MCP를 연결한 앱에서 다음처럼 요청합니다.
 | `months` | 출발 가능한 달 1~3개. `YYYY-MM` 형식이며 귀국일은 다음 달이어도 가능 |
 | `min_trip_days`, `max_trip_days` | 출발일·귀국일을 포함한 여행 기간. 2~30일 |
 | `departure_weekdays`, `return_weekdays` | `0`=일요일부터 `6`=토요일. 생략하거나 빈 배열이면 요일 제한 없음 |
-| `airline` | 선택 항목. 제공처가 표시한 항공사 이름으로 필터링 |
+| `airline` | 선택 항목. 항공사 이름으로 필터링하며, Google은 두 구간 모두 해당 항공사인 운임을 반환 |
+| `source` | 선택 항목. `google` 또는 `naver`만 조회. 생략하면 두 곳 모두 조회 |
 
 5일 여행은 출발일로부터 4일 뒤 귀국합니다. 정확히 5일인 경우 수·목·금·토 출발에 토·일이 모두 포함되므로 위 예시에서는 `[3, 4, 5, 6]`을 사용합니다. 현재 검색 조건은 **성인 1명·일반석·왕복·직항·원화**로 고정돼 있습니다.
 
@@ -101,6 +102,7 @@ MCP 앱의 `env` 설정이나 셸 환경변수로 값을 변경합니다. `.env`
 | --- | --- |
 | `SEARCH_WAY_ALLOW_LIVE_NETWORK` | `1`. 실시간 검색 허용 |
 | `SEARCH_WAY_NAVER_HEADLESS` | `1`. 네이버 브라우저 창을 표시하려면 `0` |
+| `SEARCH_WAY_GOOGLE_PROFILE_DIR` | 선택 항목. Google 항공편에서 사용할 search-way 전용 Chrome 사용자 데이터 폴더 |
 | `SEARCH_WAY_DATA_DIR` | 아래 운영체제별 사용자 폴더 |
 | `SEARCH_WAY_PROVIDER_CONCURRENCY` | 서버 프로세스 내 전체 검색에 대해 제공처별 `6`. 범위 1~10 |
 | `SEARCH_WAY_MIN_DELAY_MS` / `SEARCH_WAY_MAX_DELAY_MS` | `100` / `300` |
@@ -121,10 +123,12 @@ MCP 앱의 `env` 설정이나 셸 환경변수로 값을 변경합니다. `.env`
 
 다른 위치를 사용하려면 `SEARCH_WAY_DATA_DIR`을 지정합니다. 서버를 재시작하면 진행 중이던 작업은 중단 처리되며 자동 재개되지 않습니다. 여러 서버 프로세스는 서로 다른 작업 폴더를 사용해야 합니다.
 
+별도 Chrome 프로필로 Google에 로그인한 경우 해당 폴더를 `SEARCH_WAY_GOOGLE_PROFILE_DIR`에 지정할 수 있습니다. MCP를 시작하기 전에 같은 프로필을 사용 중인 Chrome 창을 닫습니다.
+
 ## 제한 사항과 문제 해결
 
 - 수집한 검색 가격은 예약 확정 가격이 아닙니다. 반환된 링크에서 좌석, 수하물, 결제 조건을 확인합니다.
-- 혼합 왕복편은 현재 양쪽 항공사가 같은 이름으로 표시될 수 있습니다. 카드 할인 조건도 MCP 결과에 포함되지 않으므로 원본 검색 결과에서 확인해야 합니다.
+- Google은 최저가 탭을 열어 가는 편과 오는 편의 실제 왕복 표시가를 확인합니다. 네이버 혼합 왕복편은 구간별 항공사와 카드 할인 조건을 원본 검색 결과에서 확인해야 합니다.
 - 제공처별로 날짜 조합당 최저가 한 건을 반환합니다. 모든 항공편 조합을 제공하지 않으며 항공사 필터도 수집된 결과에 한정됩니다.
 - 제공처 화면 변경, 호출 제한, CAPTCHA 등으로 부분 결과가 생길 수 있습니다. 브라우저가 없으면 `setup`을 다시 실행하고, 원인 확인 시 동시 실행 수를 낮추거나 `SEARCH_WAY_NAVER_HEADLESS=0`을 사용합니다.
 - 개인 검색 용도로 사용하며 대량·상업적 수집은 피하고 제공처의 이용 조건을 준수합니다.
@@ -168,6 +172,6 @@ npm publish --access public
 npm view search-way version
 ```
 
-`prepack`이 빌드를 자동 실행합니다. 배포 파일에는 `dist/`, 두 README, `LICENSE`, `package.json`만 포함되며 검색 기록과 임시 파일은 제외됩니다. 이미 배포된 `1.0.0`은 덮어쓸 수 없습니다.
+`prepack`이 빌드를 자동 실행합니다. 배포 파일에는 `dist/`, 두 README, `LICENSE`, `package.json`만 포함되며 검색 기록과 임시 파일은 제외됩니다. 이미 배포한 버전은 덮어쓸 수 없습니다.
 
 게시 시 npm의 본인 인증을 완료해야 합니다. 승인 대기 상태라면 `npm stage list search-way`로 조회하고 검증한 항목을 `npm stage approve <stage-id>`로 승인합니다. 이 명령은 npm 11.15 이상, Node.js 22.14 이상에서 지원합니다. [npm 승인 대기 배포 안내](https://docs.npmjs.com/staged-publishing/)를 참고하고, 게시 후 실제 버전을 레지스트리에서 확인합니다.

@@ -1,13 +1,12 @@
 import type { ProviderSearchInput } from "../types.js";
 
-import {
-  injectGoogleInboundLeg,
-} from "./inbound-capture.js";
-import { extractGoogleDirectCandidates, isGoogleResultsReady } from "./parser.js";
+import { injectGoogleInboundLeg, type GoogleInboundLegCapture } from "./inbound-capture.js";
+import { extractGoogleDirectCandidates, isGoogleResultsReady, matchesAirline, type DirectCandidate } from "./parser.js";
 
 import { ProviderFailure } from "./failures.js";
 
-import type { Page } from "playwright";
+import { googleHttpFailure, googleShoppingFailure, isGoogleShoppingResponse } from "./shopping-response.js";
+import type { Page, Response } from "playwright";
 
 
 
@@ -51,17 +50,17 @@ export interface GoogleBrowserPage {
 
   close(): Promise<void>;
 
-  captureInboundLeg?(
-
+  captureRoundTrip?(
     input: ProviderSearchInput,
-
     signal?: AbortSignal,
-
-  ): Promise<{ departureTime?: string; arrivalTime?: string } | null>;
-
+  ): Promise<GoogleSearchCapture>;
 }
 
-
+interface GoogleSearchCapture {
+  html: string;
+  url: string;
+  inbound: GoogleInboundLegCapture;
+}
 
 export interface GoogleBrowserRoute {
 
@@ -123,7 +122,7 @@ export interface GoogleBrowserPageFactory {
 
 const TIMEOUT_MS = 120_000;
 
-const BLOCKED_MARKERS = ["unusual traffic", "g-recaptcha", "Before you continue"];
+const BLOCKED_MARKERS = ["unusual traffic", "비정상적인 트래픽", "g-recaptcha", "Before you continue"];
 
 
 
@@ -469,215 +468,219 @@ async function waitForReadyHtml(
 
 
 
-const INBOUND_PANEL_TIMEOUT_MS = 30_000;
+const FLIGHT_ROW_SELECTOR = "li.pIav2d";
+const RESULT_POLL_MS = 300;
+const UNPRICED_FARE_WAIT_MS = 5_000;
+const RETURN_PANEL_TIMEOUT_MS = 12_000;
+const CHEAPEST_TAB_NAME = /^(최저가|Cheapest)/i;
+const UNPRICED_DIRECT_FARE = /총 가격 정보가 제공되지 않습니다.*직항|total price unavailable.*nonstop/i;
 
-const RETURN_ROUTE_PATTERN = /도착\s*항공편|return/i;
-
-
-
-function wrapHtmlRow(outerHtml: string): string {
-
-  return `<!DOCTYPE html><html><body>${outerHtml}</body></html>`;
-
+interface FlightRow {
+  index: number;
+  html: string;
+  label: string;
 }
 
-
-
-function pickLowestDirectCandidate(html: string) {
-
-  const candidates = extractGoogleDirectCandidates(html);
-
-  if (candidates.length === 0) {
-
-    return null;
-
-  }
-
-  return candidates.reduce((best, current) =>
-
-    current.price < best.price ? current : best,
-
-  );
-
+interface PricedFlightRow extends FlightRow {
+  flight: DirectCandidate;
 }
 
-
-
-async function findLowestDirectRowIndex(page: Page): Promise<number | null> {
-
-  const rows = page.locator("li.pIav2d");
-
-  const count = await rows.count();
-
-  let bestIndex: number | null = null;
-
-  let bestPrice = Number.POSITIVE_INFINITY;
-
-  for (let index = 0; index < count; index += 1) {
-
-    const outerHtml = await rows.nth(index).evaluate((element) => element.outerHTML);
-
-    const lowest = pickLowestDirectCandidate(wrapHtmlRow(outerHtml));
-
-    if (lowest !== null && lowest.price < bestPrice) {
-
-      bestPrice = lowest.price;
-
-      bestIndex = index;
-
-    }
-
-  }
-
-  return bestIndex;
-
+interface ShoppingResponse {
+  latest: Response | undefined;
 }
 
+function hasUnpricedDirectFlight(rows: FlightRow[], airline?: string): boolean {
+  return rows.some(({ label }) => UNPRICED_DIRECT_FARE.test(label)
+    && (airline === undefined || matchesAirline({ airline: label }, airline)));
+}
 
+async function readResultList(page: Page, origin: string, destination: string) {
+  return page.evaluate(({ selector, origin, destination }) => {
+    const visible = (element: Element): boolean =>
+      element.getClientRects().length > 0 && getComputedStyle(element).visibility === "visible";
+    const cheapest = [...document.querySelectorAll<HTMLElement>('[role="tab"]')]
+      .find((tab) => visible(tab) && /^(최저가|Cheapest)/i.test(tab.innerText.trim()));
+    const loading = [...document.querySelectorAll('[role="progressbar"]')]
+      .some((bar) => visible(bar) && bar.getAttribute("aria-hidden") !== "true")
+      || /결과를 가져오는 중|(?:loading|fetching) results/i.test(cheapest?.innerText ?? "");
+    const route = new RegExp(`\\b${origin}\\s*[–—-]\\s*${destination}\\b`);
+    const visibleRows = [...document.querySelectorAll<HTMLElement>(selector)]
+      .flatMap((row, index) => visible(row) && route.test(row.innerText) ? [{ row, index }] : []);
+    return {
+      rows: loading ? [] : visibleRows.map(({ row, index }) => ({
+        index,
+        html: row.outerHTML,
+        label: row.querySelector('[aria-label*="항공편 선택"]')?.getAttribute("aria-label") ?? row.innerText,
+      })),
+      loading,
+      cheapest: cheapest?.getAttribute("aria-selected"),
+      message: visibleRows.length > 0 ? "" : (document.body?.innerText ?? "").slice(0, 3_000),
+    };
+  }, { selector: FLIGHT_ROW_SELECTOR, origin, destination });
+}
 
-async function waitForInboundPanel(
-
+async function waitForFlightRows(
   page: Page,
-
-  input: ProviderSearchInput,
-
-  signal?: AbortSignal,
-
-): Promise<void> {
-
-  const returnRoute = `${input.destination}–${input.origin}`;
-
-  const startedAt = Date.now();
-
-  while (Date.now() - startedAt < INBOUND_PANEL_TIMEOUT_MS) {
-
+  shopping: ShoppingResponse,
+  origin: string,
+  destination: string,
+  timeoutMs: number,
+  signal: AbortSignal | undefined,
+  options: { preferCheapest?: boolean; airline?: string | undefined } = {},
+): Promise<FlightRow[]> {
+  const deadline = Date.now() + timeoutMs;
+  let clickedCheapest = false;
+  let previous: string | undefined;
+  let unpricedSince: number | undefined;
+  while (Date.now() < deadline) {
     throwIfAborted(signal);
-
-    const bodyText = await page.locator("body").innerText();
-
-    if (RETURN_ROUTE_PATTERN.test(bodyText) || bodyText.includes(returnRoute)) {
-
-      const rows = page.locator("li.pIav2d");
-
-      if ((await rows.count()) > 0) {
-
-        return;
-
-      }
-
+    const httpFailure = shopping.latest && googleHttpFailure(shopping.latest);
+    if (httpFailure) throw httpFailure;
+    const list = await readResultList(page, origin, destination);
+    assertNotBlocked(list.message);
+    if (!list.loading && /반환된 결과가 없습니다|no results (?:were )?returned/i.test(list.message)) {
+      throw await googleShoppingFailure(shopping.latest)
+        ?? new ProviderFailure("provider_error", "Google did not return flight results", {
+          cause: { code: "GOOGLE_EMPTY_RESULTS" },
+        });
     }
-
-    await sleep(500);
-
-  }
-
-  throw new ProviderFailure("provider_error", "Google return-flight panel did not become ready");
-
-}
-
-
-
-async function captureInboundLegWithPlaywright(
-
-  page: Page,
-
-  input: ProviderSearchInput,
-
-  signal?: AbortSignal,
-
-): Promise<{ departureTime?: string; arrivalTime?: string } | null> {
-
-  const rowIndex = await findLowestDirectRowIndex(page);
-
-  if (rowIndex === null) {
-
-    return null;
-
-  }
-
-  await page.locator("li.pIav2d").nth(rowIndex).click();
-
-  await waitForInboundPanel(page, input, signal);
-
-  const rows = page.locator("li.pIav2d");
-
-  const count = await rows.count();
-
-  let best:
-    | {
-        price: number;
-        outboundDepartureTime?: string;
-        outboundArrivalTime?: string;
+    if (options.preferCheapest && list.cheapest !== "true") {
+      if (!clickedCheapest && list.cheapest === "false" && list.rows.length > 0) {
+        shopping.latest = undefined;
+        await page.getByRole("tab", { name: CHEAPEST_TAB_NAME }).click({ timeout: 5_000 });
+        clickedCheapest = true;
       }
-    | null = null;
-
-  for (let index = 0; index < count; index += 1) {
-
-    const outerHtml = await rows.nth(index).evaluate((element) => element.outerHTML);
-
-    const lowest = pickLowestDirectCandidate(wrapHtmlRow(outerHtml));
-
-    if (lowest === null) {
-
+    } else if (!list.loading && list.rows.length > 0) {
+      // After the loading indicator clears, wait for the visible flight prices
+      // to agree across two reads. Unrelated parts of the page can keep changing.
+      const signature = list.rows.map((row) => row.label).join("\n");
+      unpricedSince = hasUnpricedDirectFlight(list.rows, options.airline)
+        ? unpricedSince ?? Date.now()
+        : undefined;
+      if (signature === previous
+        && (unpricedSince === undefined || Date.now() - unpricedSince >= UNPRICED_FARE_WAIT_MS)) {
+        // Cached rows can survive a failed refresh. Verify the search for
+        // this panel before returning its displayed price.
+        const shoppingFailure = await googleShoppingFailure(shopping.latest);
+        if (shoppingFailure) throw shoppingFailure;
+        return list.rows;
+      }
+      previous = signature;
+      await sleep(RESULT_POLL_MS);
       continue;
-
     }
-
-    if (best === null || lowest.price < best.price) {
-
-      best = lowest;
-
-    }
-
+    previous = undefined;
+    await sleep(RESULT_POLL_MS);
   }
-
-  if (best === null) {
-
-    return null;
-
-  }
-
-  return {
-
-    ...(best.outboundDepartureTime === undefined
-
-      ? {}
-
-      : { departureTime: best.outboundDepartureTime }),
-
-    ...(best.outboundArrivalTime === undefined
-
-      ? {}
-
-      : { arrivalTime: best.outboundArrivalTime }),
-
-  };
-
+  throw await googleShoppingFailure(shopping.latest)
+    ?? new ProviderFailure("provider_error", "Google flight results did not become ready");
 }
 
+function pricedDirectRows(rows: FlightRow[], airline?: string): PricedFlightRow[] {
+  return rows.flatMap((row) => {
+    const flight = extractGoogleDirectCandidates(row.html)[0];
+    return flight && (airline === undefined || matchesAirline(flight, airline))
+      ? [{ ...row, flight }]
+      : [];
+  }).sort((left, right) => left.flight.price - right.flight.price);
+}
 
+function unpricedFlightFailure(hasUnpricedFlight: boolean): ProviderFailure {
+  return hasUnpricedFlight
+    ? new ProviderFailure("provider_error", "Google did not provide a fare for a direct flight", {
+      cause: { code: "GOOGLE_UNPRICED_DIRECT_FLIGHT" },
+    })
+    : new ProviderFailure("no_direct_flight", "Google has no matching direct flight");
+}
+
+async function captureRoundTrip(
+  page: Page,
+  input: ProviderSearchInput,
+  shopping: ShoppingResponse,
+  signal?: AbortSignal,
+): Promise<GoogleSearchCapture> {
+  const { origin, destination, airline } = input;
+  const cheapest = { preferCheapest: true, airline };
+  const outboundRows = await waitForFlightRows(page, shopping, origin, destination, TIMEOUT_MS, signal, cheapest);
+  const departures = pricedDirectRows(outboundRows, airline);
+  const url = page.url();
+  if (departures.length === 0) {
+    throw unpricedFlightFailure(hasUnpricedDirectFlight(outboundRows, airline));
+  }
+
+  let best: { outbound: PricedFlightRow; inbound: DirectCandidate } | undefined;
+  let onReturnPage = false;
+  let hasUnpricedReturn = false;
+  for (const [index, listed] of departures.entries()) {
+    // Google displays the cheapest return available for each outbound flight.
+    if (best && listed.flight.price >= best.inbound.price) break;
+    let outbound = listed;
+    if (index > 0) {
+      if (onReturnPage) {
+        shopping.latest = undefined;
+        await page.goBack({ waitUntil: "domcontentloaded", timeout: 5_000 });
+        onReturnPage = false;
+      }
+      const fresh = pricedDirectRows(
+        await waitForFlightRows(page, shopping, origin, destination, RETURN_PANEL_TIMEOUT_MS, signal, cheapest),
+        airline,
+      ).find(({ flight }) =>
+        flight.airline === listed.flight.airline
+        && flight.outboundDepartureTime === listed.flight.outboundDepartureTime
+        && flight.outboundArrivalTime === listed.flight.outboundArrivalTime,
+      );
+      if (!fresh) continue;
+      outbound = fresh;
+    }
+    shopping.latest = undefined;
+    await page.locator(FLIGHT_ROW_SELECTOR).nth(outbound.index).click({ timeout: 5_000 });
+    onReturnPage = true;
+    const returnRows = await waitForFlightRows(page, shopping, destination, origin, RETURN_PANEL_TIMEOUT_MS, signal, { airline });
+    const inbound = pricedDirectRows(returnRows, airline)[0]?.flight;
+    hasUnpricedReturn ||= hasUnpricedDirectFlight(returnRows, airline);
+    if (inbound && (!best || inbound.price < best.inbound.price)) {
+      best = { outbound, inbound };
+    }
+  }
+
+  if (!best) {
+    throw unpricedFlightFailure(hasUnpricedReturn);
+  }
+
+  const { outbound, inbound } = best;
+  return {
+    html: outbound.html,
+    url,
+    inbound: {
+      airline: inbound.airline ?? null,
+      price: inbound.price,
+      ...(inbound.outboundDepartureTime === undefined ? {} : { departureTime: inbound.outboundDepartureTime }),
+      ...(inbound.outboundArrivalTime === undefined ? {} : { arrivalTime: inbound.outboundArrivalTime }),
+    },
+  };
+}
 
 function wrapPlaywrightPage(page: Page): GoogleBrowserPage {
-
+  const shopping: ShoppingResponse = { latest: undefined };
   return {
-
-    goto: (url, options) =>
-
-      page.goto(url, options as Parameters<Page["goto"]>[1]),
-
+    goto: async (url, options) => {
+      if (page.url() !== "about:blank" || await page.locator("body").innerText() !== "") {
+        throw new Error("Google search must start in an empty tab");
+      }
+      page.on("response", (response) => {
+        if (isGoogleShoppingResponse(response)) shopping.latest = response;
+      });
+      const response = await page.goto(url, options as Parameters<Page["goto"]>[1]);
+      const httpFailure = response && googleHttpFailure(response);
+      if (httpFailure) throw httpFailure;
+      return response;
+    },
     content: () => page.content(),
-
     url: () => page.url(),
-
     close: () => page.close(),
-
-    captureInboundLeg: (input, signal) => captureInboundLegWithPlaywright(page, input, signal),
-
+    captureRoundTrip: (input, signal) => captureRoundTrip(page, input, shopping, signal),
   };
-
 }
-
-
 
 const DEFAULT_LAUNCH_TIMEOUT_MS = 60_000;
 
@@ -828,10 +831,6 @@ export class ProductionGoogleBrowserFactory implements GoogleBrowserPageFactory 
         locale: "ko-KR",
 
         timezoneId: "Asia/Seoul",
-
-        userAgent:
-
-          "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36",
 
       }),
 
@@ -991,44 +990,14 @@ export class PlaywrightGoogleClient implements SourceClient {
 
 
 
-      const rawHtml = await waitForReadyHtml(page, this.polling, signal);
-
-      let body = injectCaptureUrl(rawHtml, page.url());
-
-      if (page.captureInboundLeg !== undefined) {
-
-        try {
-
-          const inboundLeg = await page.captureInboundLeg(input, signal);
-
-          if (inboundLeg !== null) {
-
-            body = injectGoogleInboundLeg(body, inboundLeg);
-
-          }
-
-        } catch (error) {
-
-          if (signal?.aborted === true) {
-
-            throw abortError();
-
-          }
-
-          if (error instanceof ProviderFailure) {
-
-            throw error;
-
-          }
-
-          // Keep list-only capture when the return panel fails unexpectedly.
-
-        }
-
+      if (page.captureRoundTrip !== undefined) {
+        const capture = await page.captureRoundTrip(input, signal);
+        const body = injectCaptureUrl(capture.html, capture.url);
+        return { body: injectGoogleInboundLeg(body, capture.inbound), scrapedAt };
       }
 
-      return { body, scrapedAt };
-
+      const rawHtml = await waitForReadyHtml(page, this.polling, signal);
+      return { body: injectCaptureUrl(rawHtml, page.url()), scrapedAt };
     } catch (error) {
 
       if (signal?.aborted === true && !(error instanceof ProviderFailure)) {

@@ -1,6 +1,6 @@
 {
   "name": "search-way",
-  "version": "1.0.0",
+  "version": "1.1.0",
   "description": "Flexible round-trip flight search MCP server for Google Flights and Naver Flights",
   "main": "dist/mcp/server.js",
   "bin": {

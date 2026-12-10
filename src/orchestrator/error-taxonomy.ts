@@ -14,6 +14,7 @@ type RawError = {
   statusCode?: unknown;
   retryAfter?: unknown;
   retryAfterMs?: unknown;
+  rpcStatus?: unknown;
   cause?: unknown;
 };
 
@@ -95,11 +96,24 @@ export function classifyProviderError(
   ) {
     return { code: "provider_error", transient: true, message: "Provider network request failed" };
   }
+  if (sourceCode === "provider_error" && signalCode === "GOOGLE_SHOPPING_RPC_ERROR"
+    && typeof cause.rpcStatus === "number") {
+    return {
+      code: "provider_error",
+      transient: cause.rpcStatus === 14,
+      message: `Google Flights returned search error ${cause.rpcStatus}`,
+    };
+  }
+  if (sourceCode === "provider_error" && signalCode === "GOOGLE_UNPRICED_DIRECT_FLIGHT") {
+    return { code: "provider_error", transient: false, message: "Google did not provide a fare for a direct flight" };
+  }
   if (sourceCode === "provider_error") {
     return {
       code: "provider_error",
       transient: false,
-      message: "Provider response could not be processed",
+      message: signalCode === "GOOGLE_EMPTY_RESULTS"
+        ? "Google returned no flight results for this browser session"
+        : "Provider response could not be processed",
     };
   }
   if (

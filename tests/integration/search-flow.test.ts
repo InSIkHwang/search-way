@@ -43,7 +43,8 @@ describe("offline search flow", () => {
     await rm(directory, { recursive: true, force: true });
   });
 
-  it("enumerates, queries both sources, persists, and sorts all pairs", async () => {
+  it.each([undefined, "google", "naver"] as const)(
+    "enumerates, queries the selected source (%s), and sorts all pairs", async (source) => {
     const request: FlexibleSearchRequest = {
       origin: "ICN",
       destination: "NRT",
@@ -52,6 +53,7 @@ describe("offline search flow", () => {
       maxTripDays: 5,
       departureWeekdays: [4],
       returnWeekdays: [1],
+      ...(source === undefined ? {} : { source }),
     };
     const google = new RecordingProvider("google", 100_000);
     const naver = new RecordingProvider("naver", 110_000);
@@ -78,25 +80,24 @@ describe("offline search flow", () => {
 
     await orchestrator.waitForIdle("integration-job");
     const status = await orchestrator.getStatus("integration-job");
+    const googleCount = source === "naver" ? 0 : 5;
+    const naverCount = source === "google" ? 0 : 5;
+    const expectedSource = source ?? "google";
+    const expectedPrice = expectedSource === "google" ? 100_000 : 110_000;
 
     expect(status.status).toBe("completed");
     expect(status.progress).toEqual({
       totalPairs: 5,
       completedPairs: 5,
       failedPairs: 0,
-      googleOk: 5,
-      naverOk: 5,
+      googleOk: googleCount,
+      naverOk: naverCount,
     });
-    expect(google.calls).toHaveLength(5);
-    expect(naver.calls).toHaveLength(5);
+    expect(google.calls).toHaveLength(googleCount);
+    expect(naver.calls).toHaveLength(naverCount);
+    expect(status.errors).toEqual([]);
     expect(status.results).toHaveLength(5);
-    expect(status.results.every((row) => row.best.source === "google")).toBe(true);
-    expect(status.results.map((row) => row.best.price)).toEqual([
-      100_000,
-      100_000,
-      100_000,
-      100_000,
-      100_000,
-    ]);
+    expect(status.results.every((row) => row.best.source === expectedSource)).toBe(true);
+    expect(status.results.map((row) => row.best.price)).toEqual(Array(5).fill(expectedPrice));
   });
 });

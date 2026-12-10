@@ -11,7 +11,7 @@ A local MCP server for flexible, nonstop round-trip flight searches across Googl
 Install a supported Node.js LTS release, version 20 or later. No Git checkout or source build is required to use the published package.
 
 ```bash
-npx -y search-way@1.0.0 setup
+npx -y search-way@1.1.0 setup
 ```
 
 Setup prepares Playwright Chromium for Google Flights, checks Google Chrome for Naver Flights, and installs Chrome only when it is missing. Chrome installation may require administrator privileges. On Linux, use `setup --with-deps` to also install system libraries. In Windows PowerShell, use `npx.cmd` if the execution policy blocks `npx`.
@@ -25,7 +25,7 @@ Add the JSON printed by setup to your MCP client's configuration, then reconnect
   "mcpServers": {
     "search-way": {
       "command": "cmd",
-      "args": ["/c", "npx", "-y", "search-way@1.0.0"]
+      "args": ["/c", "npx", "-y", "search-way@1.1.0"]
     }
   }
 }
@@ -38,7 +38,7 @@ Add the JSON printed by setup to your MCP client's configuration, then reconnect
   "mcpServers": {
     "search-way": {
       "command": "npx",
-      "args": ["-y", "search-way@1.0.0"]
+      "args": ["-y", "search-way@1.1.0"]
     }
   }
 }
@@ -50,12 +50,12 @@ For clients with another configuration format, use the same command and argument
 
 | Command | Purpose |
 | --- | --- |
-| `npx -y search-way@1.0.0` | Start the MCP server; normally launched by your MCP client |
-| `npx -y search-way@1.0.0 setup` | Install and check browser dependencies |
-| `npx -y search-way@1.0.0 setup --with-deps` | Also install Linux system dependencies |
-| `npx -y search-way@1.0.0 config` | Print MCP configuration for the current operating system |
-| `npx -y search-way@1.0.0 --help` | Show help |
-| `npx -y search-way@1.0.0 --version` | Show the package version |
+| `npx -y search-way@1.1.0` | Start the MCP server; normally launched by your MCP client |
+| `npx -y search-way@1.1.0 setup` | Install and check browser dependencies |
+| `npx -y search-way@1.1.0 setup --with-deps` | Also install Linux system dependencies |
+| `npx -y search-way@1.1.0 config` | Print MCP configuration for the current operating system |
+| `npx -y search-way@1.1.0 --help` | Show help |
+| `npx -y search-way@1.1.0 --version` | Show the package version |
 
 ## Searching
 
@@ -87,7 +87,8 @@ Example `start_flexible_search` input:
 | `months` | One to three departure months in `YYYY-MM` format; returns may fall in a later month |
 | `min_trip_days`, `max_trip_days` | Trip length from 2 to 30 days, including departure and return dates |
 | `departure_weekdays`, `return_weekdays` | `0` = Sunday through `6` = Saturday; omitted or empty arrays impose no restriction |
-| `airline` | Optional airline-name filter matched against the provider's displayed airline name |
+| `airline` | Optional airline-name filter. Google matches the requested airline on both legs |
+| `source` | Optional provider filter (`google` or `naver`). Omit to query both |
 
 A five-day trip returns four calendar days after departure. For this exact duration, Wednesday through Saturday departures include both weekend days; `[3, 4, 5, 6]` is specific to this example. Searches currently use **one adult, economy, round trip, nonstop, KRW**.
 
@@ -101,6 +102,7 @@ Set overrides in your MCP client's `env` configuration or shell environment. `.e
 | --- | --- |
 | `SEARCH_WAY_ALLOW_LIVE_NETWORK` | `1`; allows live searches |
 | `SEARCH_WAY_NAVER_HEADLESS` | `1`; use `0` to show the Naver browser |
+| `SEARCH_WAY_GOOGLE_PROFILE_DIR` | Optional Chrome user data directory dedicated to search-way |
 | `SEARCH_WAY_DATA_DIR` | User data directory below |
 | `SEARCH_WAY_PROVIDER_CONCURRENCY` | `6` per provider across jobs in one server process; range 1–10 |
 | `SEARCH_WAY_MIN_DELAY_MS` / `SEARCH_WAY_MAX_DELAY_MS` | `100` / `300` |
@@ -121,10 +123,12 @@ The installed CLI stores job JSON files outside the package directory:
 
 Override the location with `SEARCH_WAY_DATA_DIR`. Restarting the server marks unfinished jobs as interrupted; searches do not resume automatically. Use separate job directories for separate server processes.
 
+To reuse a signed-in Google session, set `SEARCH_WAY_GOOGLE_PROFILE_DIR` to the directory of a dedicated Chrome profile. Close that profile's Chrome windows before starting MCP.
+
 ## Limitations and troubleshooting
 
 - Search prices are not guaranteed booking prices. Recheck availability, baggage, and payment conditions at the returned link.
-- Mixed-carrier round trips can currently report the same airline on both legs. Card-discount conditions are not returned by MCP; verify these details in the original results.
+- Google reads the Cheapest tab and checks the displayed fare for the selected outbound and return flights. For Naver, verify the carriers and card-discount conditions in the original results.
 - Each provider returns one lowest quote per date pair, not every itinerary. The airline filter operates on captured results and may miss other combinations.
 - Browser changes, rate limits, and CAPTCHA can cause partial results. Rerun `setup` for missing browsers; reduce concurrency or use `SEARCH_WAY_NAVER_HEADLESS=0` when diagnosing failures.
 - Use this for personal searches. Avoid bulk or commercial scraping and follow the source sites' terms.
@@ -168,6 +172,6 @@ npm publish --access public
 npm view search-way version
 ```
 
-`prepack` builds automatically. The package includes `dist/`, both READMEs, `LICENSE`, and `package.json`; search records and temporary files are excluded. Published version `1.0.0` cannot be overwritten.
+`prepack` builds automatically. The package contains `dist/`, both READMEs, `LICENSE`, and `package.json`. A published version cannot be overwritten.
 
 Complete npm's authentication prompts. If a release is staged, inspect it with `npm stage list search-way`, then approve the verified item with `npm stage approve <stage-id>`. These commands require npm 11.15+ and Node.js 22.14+. See [npm's staged publishing guide](https://docs.npmjs.com/staged-publishing/). Verify the actual version in the registry after publishing.

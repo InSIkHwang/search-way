@@ -14,6 +14,8 @@ describe("classifyProviderError", () => {
     [{ code: "provider_error", cause: { status: 503 } }, "provider_error", true, "Provider service temporarily unavailable"],
     [{ code: "provider_error", cause: { code: "ECONNRESET" } }, "provider_error", true, "Provider network request failed"],
     [{ code: "provider_error" }, "provider_error", false, "Provider response could not be processed"],
+    [{ code: "provider_error", cause: { code: "GOOGLE_EMPTY_RESULTS" } }, "provider_error", false, "Google returned no flight results for this browser session"],
+    [{ code: "provider_error", cause: { code: "GOOGLE_UNPRICED_DIRECT_FLIGHT" } }, "provider_error", false, "Google did not provide a fare for a direct flight"],
     [{ name: "TimeoutError" }, "provider_timeout", true, "Provider request timed out"],
   ] as const)("maps %# without extending JobErrorCode", (raw, code, transient, message) => {
     expect(classifyProviderError(raw, NOW)).toMatchObject({ code, transient, message });

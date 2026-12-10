@@ -208,20 +208,20 @@ export function createSearchOrchestrator(
           ...(request.airline === undefined ? {} : { airline: request.airline }),
         };
         const [googleOutcome, naverOutcome] = await Promise.all([
-          schedulers.google.add(
+          request.source === "naver" ? null : schedulers.google.add(
             (signal) => dependencies.google.findDirectRoundTrip(input, signal),
             token,
           ),
-          schedulers.naver.add(
+          request.source === "google" ? null : schedulers.naver.add(
             (signal) => dependencies.naver.findDirectRoundTrip(input, signal),
             token,
           ),
         ]);
 
-        const googleCell = queueOutcomeToCell(googleOutcome, pair, config.now());
-        const naverCell = queueOutcomeToCell(naverOutcome, pair, config.now());
+        const googleCell = googleOutcome && queueOutcomeToCell(googleOutcome, pair, config.now());
+        const naverCell = naverOutcome && queueOutcomeToCell(naverOutcome, pair, config.now());
 
-        if (googleCell.kind === "cancelled" || naverCell.kind === "cancelled") {
+        if (googleCell?.kind === "cancelled" || naverCell?.kind === "cancelled") {
           return;
         }
 

@@ -85,6 +85,7 @@ export const serializeSearchJob = (job: SearchJob) => ({
     departure_weekdays: [...job.request.departureWeekdays],
     return_weekdays: [...job.request.returnWeekdays],
     ...(job.request.airline === undefined ? {} : { airline: job.request.airline }),
+    ...(job.request.source === undefined ? {} : { source: job.request.source }),
   },
   progress: {
     total_pairs: job.progress.totalPairs,

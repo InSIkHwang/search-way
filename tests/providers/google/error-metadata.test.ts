@@ -1,8 +1,10 @@
 import { describe, expect, it, vi } from "vitest";
+import type { Response } from "playwright";
 import { classifyProviderError } from "../../../src/orchestrator/error-taxonomy.js";
 import { ProviderFailure } from "../../../src/providers/google/failures.js";
 import {
   PlaywrightGoogleClient,
+  ProductionGoogleBrowserFactory,
   type GoogleBrowserPage,
   type GoogleBrowserPageFactory,
 } from "../../../src/providers/google/client.js";
@@ -93,4 +95,91 @@ describe("Google DOM-only blocked metadata", () => {
     expect(provider).toHaveBeenCalledTimes(1);
     expect(sleep).not.toHaveBeenCalled();
   });
+});
+
+describe("Google Shopping errors", () => {
+  const flightErrorBody =
+    `)]}'\n\n128\n[["wrb.fr",null,null,null,null,[13,null,[["type.googleapis.com/travel.frontend.flights.ErrorResponse",[]]]]]]\n`;
+  const input = {
+    origin: "PUS",
+    destination: "SGN",
+    departureDate: "2027-03-06",
+    returnDate: "2027-03-14",
+    tripDays: 9,
+  };
+
+  it.each([
+    {
+      status: 200,
+      headers: {},
+      body: flightErrorBody,
+      cachedFare: false,
+      code: "provider_error",
+      transient: false,
+      message: "Google Flights returned search error 13",
+    },
+    {
+      status: 200,
+      headers: {},
+      body: flightErrorBody,
+      cachedFare: true,
+      code: "provider_error",
+      transient: false,
+      message: "Google Flights returned search error 13",
+    },
+    {
+      status: 429,
+      headers: { "retry-after": "7" },
+      body: "",
+      cachedFare: false,
+      code: "provider_blocked",
+      transient: true,
+      message: "Provider rate limit reached",
+      retryAfterMs: 7_000,
+    },
+  ] as const)("reports a shopping failure with HTTP $status (cached fare $cachedFare)", async ({
+    status, headers, body, cachedFare, code, transient, message, ...metadata
+  }) => {
+    const response = {
+      url: () => "https://www.google.com/_/TravelFrontendUi/data/GetShoppingResults",
+      status: () => status,
+      headers: () => headers,
+      text: async () => body,
+    } as Response;
+    let receiveResponse: ((response: Response) => void) | undefined;
+    let url = "about:blank";
+    const page = {
+      on: (_event: string, listener: (response: Response) => void) => { receiveResponse = listener; },
+      goto: async (destination: string) => {
+        url = destination;
+        receiveResponse?.(response);
+        return null;
+      },
+      url: () => url,
+      close: async () => undefined,
+      content: async () => "",
+      locator: () => ({ innerText: async () => "" }),
+      evaluate: async () => ({
+        rows: cachedFare ? [{
+          index: 0,
+          html: '<li class="pIav2d"><span>직항</span><span>₩394,100</span></li>',
+          label: "왕복 총 가격은 최저 394100 대한민국 원입니다. 비엣젯항공의 직항 항공편입니다.",
+        }] : [],
+        loading: false,
+        cheapest: String(cachedFare),
+        message: cachedFare ? "" : "반환된 결과가 없습니다",
+      }),
+    };
+    const factory = new ProductionGoogleBrowserFactory({
+      launch: async () => ({
+        newContext: async () => ({ newPage: async () => page, close: async () => undefined }),
+        close: async () => undefined,
+      }),
+      env: { SEARCH_WAY_ALLOW_LIVE_NETWORK: "1" },
+    });
+    const client = new PlaywrightGoogleClient(factory);
+
+    await expect(client.search(input).catch((error: unknown) => classifyProviderError(error, 0)))
+      .resolves.toEqual({ code, transient, message, ...metadata });
+  }, 1_000);
 });

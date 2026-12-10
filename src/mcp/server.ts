@@ -6,6 +6,7 @@ import { StdioServerTransport } from "@modelcontextprotocol/sdk/server/stdio.js"
 import { chromium } from "playwright";
 import { ulid } from "ulid";
 import { loadRuntimeConfig } from "../config/runtime.js";
+import { version } from "../config/version.js";
 import { generateDatePairs } from "../domain/date-combinator.js";
 import { JsonJobStore } from "../jobs/store.js";
 import {
@@ -22,6 +23,7 @@ import {
   PlaywrightGoogleClient,
   ProductionGoogleBrowserFactory,
   type GoogleBrowserLaunch,
+  type GoogleBrowserPage,
 } from "../providers/google/client.js";
 import {
   GoogleFlightProvider,
@@ -55,6 +57,7 @@ export interface ProductionComposition {
   orchestratorConfig: OrchestratorConfig;
   googleProviderOptions: ProviderRuntimeOptions;
   naverProviderOptions: ProviderRuntimeOptions;
+  dispose(): Promise<void>;
 }
 
 export interface ProductionCompositionOptions {
@@ -78,14 +81,14 @@ export function createMcpServer(options: ServerOptions): McpServer {
   const tools = createMcpTools(options.core);
   const server = new McpServer({
     name: "search-way",
-    version: "1.0.0",
+    version,
   });
 
   server.registerTool(
     "start_flexible_search",
     {
       description:
-        "Start an asynchronous flexible flight search. Poll get_search_status for partial or final results.",
+        "Start an asynchronous flexible flight search. Set source to google or naver to search only that provider. Poll get_search_status for partial or final results.",
       inputSchema: startFlexibleSearchObjectSchema.shape,
     },
     async (input) => toCallToolResult(await tools.start(input)),
@@ -123,10 +126,13 @@ function createOfflineQuote(price: number) {
   };
 }
 
-function createOfflineProviders(): {
+interface SearchProviders {
   google: FlightProvider;
   naver: FlightProvider;
-} {
+  dispose(): Promise<void>;
+}
+
+function createOfflineProviders(): SearchProviders {
   return {
     google: {
       id: "google",
@@ -136,6 +142,7 @@ function createOfflineProviders(): {
       id: "naver",
       findDirectRoundTrip: async () => createOfflineQuote(350_000),
     },
+    dispose: async () => undefined,
   };
 }
 
@@ -144,26 +151,42 @@ function createLiveProviders(runtime: {
   naver: ProviderRuntimeOptions;
   naverHeadless: boolean;
   env: NodeJS.ProcessEnv;
-}): {
-  google: FlightProvider;
-  naver: FlightProvider;
-} {
-  const googleClient = new PlaywrightGoogleClient(
-    new ProductionGoogleBrowserFactory({
-      launch: (options) => chromium.launch(options) as unknown as ReturnType<GoogleBrowserLaunch>,
-      env: runtime.env,
-    }),
-  );
-  const naverClient = new PlaywrightNaverClient(
-    new ProductionNaverBrowserFactory({
-      launch: (options) => chromium.launch(options) as unknown as ReturnType<NaverBrowserLaunch>,
-      env: runtime.env,
-      headless: runtime.naverHeadless,
-    }),
-  );
+}): SearchProviders {
+  const googleProfile = runtime.env.SEARCH_WAY_GOOGLE_PROFILE_DIR?.trim();
+  const googleBrowser = new ProductionGoogleBrowserFactory({
+    env: runtime.env,
+    launch: async (options) => {
+      if (!googleProfile) {
+        return chromium.launch(options) as unknown as ReturnType<GoogleBrowserLaunch>;
+      }
+      const context = await chromium.launchPersistentContext(resolve(googleProfile), {
+        ...options,
+        channel: "chrome",
+        locale: "ko-KR",
+        timezoneId: "Asia/Seoul",
+      });
+      let closed = false;
+      context.once("close", () => { closed = true; });
+      return {
+        isConnected: () => !closed,
+        close: () => context.close(),
+        // Searches own their tabs. The signed-in context belongs to the server.
+        newContext: async () => ({
+          newPage: async () => await context.newPage() as unknown as GoogleBrowserPage,
+          close: async () => undefined,
+        }),
+      };
+    },
+  });
+  const naverBrowser = new ProductionNaverBrowserFactory({
+    launch: (options) => chromium.launch(options) as unknown as ReturnType<NaverBrowserLaunch>,
+    env: runtime.env,
+    headless: runtime.naverHeadless,
+  });
   return {
-    google: new GoogleFlightProvider(googleClient, runtime.google),
-    naver: new NaverFlightProvider(naverClient, runtime.naver),
+    google: new GoogleFlightProvider(new PlaywrightGoogleClient(googleBrowser), runtime.google),
+    naver: new NaverFlightProvider(new PlaywrightNaverClient(naverBrowser), runtime.naver),
+    dispose: async () => { await Promise.all([googleBrowser.dispose(), naverBrowser.dispose()]); },
   };
 }
 
@@ -254,7 +277,8 @@ export function composeProductionStack(
         });
 
   const orchestrator = createSearchOrchestrator({
-    ...providers,
+    google: providers.google,
+    naver: providers.naver,
     store,
     generateDatePairs,
     createJobId: ulid,
@@ -278,19 +302,21 @@ export function composeProductionStack(
     orchestratorConfig,
     googleProviderOptions,
     naverProviderOptions,
+    dispose: providers.dispose,
   };
 }
 
-async function createProductionCore(): Promise<McpCore> {
+export async function runStdioServer(): Promise<void> {
   const stack = composeProductionStack();
   await stack.core.recoverInterrupted();
-  return stack.core;
-}
-
-export async function runStdioServer(): Promise<void> {
-  const core = await createProductionCore();
-  const server = createMcpServer({ core });
+  const server = createMcpServer({ core: stack.core });
   const transport = new StdioServerTransport();
+  const dispose = () => { void stack.dispose(); };
+  process.stdin.once("end", dispose);
+  transport.onclose = () => {
+    process.stdin.off("end", dispose);
+    dispose();
+  };
   await server.connect(transport);
 }
 

@@ -51,6 +51,7 @@ export const startFlexibleSearchObjectSchema = z
     departure_weekdays: weekdaysSchema,
     return_weekdays: weekdaysSchema,
     airline: z.string().trim().min(1).optional(),
+    source: z.enum(["google", "naver"]).optional(),
   })
   .strict();
 
@@ -68,6 +69,7 @@ export const startFlexibleSearchInputSchema = startFlexibleSearchExternalSchema.
     departureWeekdays: value.departure_weekdays,
     returnWeekdays: value.return_weekdays,
     ...(value.airline === undefined ? {} : { airline: value.airline }),
+    ...(value.source === undefined ? {} : { source: value.source }),
   }),
 );
 

@@ -2,10 +2,12 @@ import { readFile } from "node:fs/promises";
 import { describe, expect, it, vi } from "vitest";
 import {
   PlaywrightGoogleClient,
+  ProductionGoogleBrowserFactory,
   resolveGooglePollingOptions,
   type GoogleBrowserPage,
   type GoogleBrowserPageFactory,
 } from "../../../src/providers/google/client.js";
+import { GoogleFlightProvider } from "../../../src/providers/google/provider.js";
 
 const fixtureUrl = (name: string) =>
   new URL(`./fixtures/${name}`, import.meta.url);
@@ -108,5 +110,75 @@ describe("PlaywrightGoogleClient polling", () => {
     expect(captured.body).toContain("final");
     expect(captured.body).not.toContain("draft");
     expect(content).toHaveBeenCalledTimes(3);
+  });
+});
+
+describe("Google Cheapest round trips", () => {
+  const input = {
+    origin: "PUS", destination: "SGN",
+    departureDate: "2027-03-06", returnDate: "2027-03-14", tripDays: 9,
+  };
+  const flight = (index: number, airline: string, price: number) => ({
+    index,
+    label: `${price} ${airline}`,
+    html: `<li class="pIav2d"><div aria-label="왕복 총 가격은 최저 ${price} 대한민국 원입니다. ${airline}의 직항 항공편입니다."><span>직항</span></div></li>`,
+  });
+
+  it.each([
+    [undefined, "비엣젯항공", 394_700, 0],
+    ["베트남항공", "베트남항공", 554_112, 1],
+  ] as const)("waits for Cheapest and verifies the chosen return with airline %s", async (
+    airline, expectedAirline, expectedPrice, expectedIndex,
+  ) => {
+    let url = "about:blank";
+    let cheapestPolls = 0;
+    let selected: number | undefined;
+    const selectCheapest = vi.fn(async () => { url += "&view=cheapest"; });
+    const selectOutbound = vi.fn(async (index: number) => { selected = index; });
+    const page = {
+      on: vi.fn(),
+      goto: async (destination: string) => { url = destination; },
+      url: () => url,
+      close: async () => undefined,
+      content: async () => "",
+      getByRole: () => ({ click: selectCheapest }),
+      locator: () => ({
+        innerText: async () => "",
+        nth: (index: number) => ({ click: () => selectOutbound(index) }),
+      }),
+      evaluate: async () => {
+        const madeSelection = url.includes("view=cheapest");
+        const loading = selected === undefined && madeSelection && cheapestPolls++ < 3;
+        const rows = selected !== undefined
+          ? [
+              flight(0, "비엣젯항공", selected === 0 ? 394_700 : 476_108),
+              flight(1, "베트남항공", selected === 0 ? 544_459 : 554_112),
+            ]
+          : madeSelection && !loading
+            ? [flight(0, "비엣젯항공", 394_700), flight(1, "베트남항공", 476_108)]
+            : [flight(0, "베트남항공", 578_700)];
+        return { rows, loading, cheapest: String(madeSelection), message: "" };
+      },
+    };
+    const browser = {
+      newContext: async () => ({ newPage: async () => page, close: async () => undefined }),
+      close: async () => undefined,
+    };
+    const provider = new GoogleFlightProvider(new PlaywrightGoogleClient(
+      new ProductionGoogleBrowserFactory({
+        launch: async () => browser,
+        env: { SEARCH_WAY_ALLOW_LIVE_NETWORK: "1" },
+      }),
+    ));
+
+    await expect(provider.findDirectRoundTrip({ ...input, ...(airline ? { airline } : {}) }))
+      .resolves.toMatchObject({
+        price: expectedPrice,
+        url: expect.stringContaining("view=cheapest"),
+        outbound: { airline: expectedAirline },
+        inbound: { airline: expectedAirline },
+      });
+    expect(selectCheapest).toHaveBeenCalledOnce();
+    expect(selectOutbound).toHaveBeenCalledWith(expectedIndex);
   });
 });

@@ -2,6 +2,7 @@ import type { FlightLeg, ParseContext } from "./types.js";
 
 export interface ExtractedLegTimes {
   airline?: string;
+  inboundAirline?: string | null;
   outboundDepartureTime?: string;
   outboundArrivalTime?: string;
   inboundDepartureTime?: string;
@@ -13,6 +14,9 @@ export function buildLegs(
   extracted: ExtractedLegTimes,
 ): { outbound: FlightLeg; inbound: FlightLeg } {
   const airline = extracted.airline;
+  const inboundAirline = extracted.inboundAirline === undefined
+    ? airline
+    : extracted.inboundAirline;
   return {
     outbound: {
       date: context.departureDate,
@@ -32,7 +36,7 @@ export function buildLegs(
       ...(extracted.inboundArrivalTime === undefined
         ? {}
         : { arrivalTime: extracted.inboundArrivalTime }),
-      ...(airline === undefined ? {} : { airline }),
+      ...(typeof inboundAirline === "string" ? { airline: inboundAirline } : {}),
     },
   };
 }

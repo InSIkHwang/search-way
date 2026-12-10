@@ -12,7 +12,7 @@ export class GoogleParseFailure extends Error {
   }
 }
 
-interface DirectCandidate {
+export interface DirectCandidate {
   stopCount: number;
   price: number;
   airline?: string;
@@ -204,7 +204,7 @@ export function isGoogleResultsReady(html: string): boolean {
   return extractGoogleDirectCandidates(html).length > 0;
 }
 
-function matchesAirline(candidate: DirectCandidate, airline: string): boolean {
+export function matchesAirline(candidate: Pick<DirectCandidate, "airline">, airline: string): boolean {
   if (candidate.airline === undefined) {
     return false;
   }
@@ -249,6 +249,9 @@ export function parseGoogleDirectRoundTrip(
       ? {}
       : buildLegs(context, {
           ...(lowest.airline === undefined ? {} : { airline: lowest.airline }),
+          ...(inboundCapture?.airline === undefined
+            ? {}
+            : { inboundAirline: inboundCapture.airline }),
           ...(lowest.outboundDepartureTime === undefined
             ? {}
             : { outboundDepartureTime: lowest.outboundDepartureTime }),
@@ -263,7 +266,7 @@ export function parseGoogleDirectRoundTrip(
             : { inboundArrivalTime: inboundCapture.arrivalTime }),
         });
   return {
-    price: lowest.price,
+    price: inboundCapture?.price ?? lowest.price,
     currency: "KRW",
     url,
     scrapedAt,

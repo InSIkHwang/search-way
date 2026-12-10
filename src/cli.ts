@@ -1,11 +1,9 @@
 #!/usr/bin/env node
-import { readFileSync } from "node:fs";
 import { resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { applyCliDefaults, getMcpConfig } from "./cli/config.js";
 import { setupBrowsers } from "./cli/setup.js";
-
-const { version } = JSON.parse(readFileSync(new URL("../package.json", import.meta.url), "utf8")) as { version: string };
+import { version } from "./config/version.js";
 
 export async function runCli(args = process.argv.slice(2)): Promise<void> {
   const [command, ...options] = args;
