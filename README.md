@@ -11,7 +11,7 @@ A local MCP server for flexible, nonstop round-trip flight searches across Googl
 Install a supported Node.js LTS release, version 20 or later. No Git checkout or source build is required to use the published package.
 
 ```bash
-npx -y search-way@1.1.0 setup
+npx -y search-way@1.1.1 setup
 ```
 
 Setup prepares Playwright Chromium for Google Flights, checks Google Chrome for Naver Flights, and installs Chrome only when it is missing. Chrome installation may require administrator privileges. On Linux, use `setup --with-deps` to also install system libraries. In Windows PowerShell, use `npx.cmd` if the execution policy blocks `npx`.
@@ -25,7 +25,7 @@ Add the JSON printed by setup to your MCP client's configuration, then reconnect
   "mcpServers": {
     "search-way": {
       "command": "cmd",
-      "args": ["/c", "npx", "-y", "search-way@1.1.0"]
+      "args": ["/c", "npx", "-y", "search-way@1.1.1"]
     }
   }
 }
@@ -38,7 +38,7 @@ Add the JSON printed by setup to your MCP client's configuration, then reconnect
   "mcpServers": {
     "search-way": {
       "command": "npx",
-      "args": ["-y", "search-way@1.1.0"]
+      "args": ["-y", "search-way@1.1.1"]
     }
   }
 }
@@ -50,12 +50,12 @@ For clients with another configuration format, use the same command and argument
 
 | Command | Purpose |
 | --- | --- |
-| `npx -y search-way@1.1.0` | Start the MCP server; normally launched by your MCP client |
-| `npx -y search-way@1.1.0 setup` | Install and check browser dependencies |
-| `npx -y search-way@1.1.0 setup --with-deps` | Also install Linux system dependencies |
-| `npx -y search-way@1.1.0 config` | Print MCP configuration for the current operating system |
-| `npx -y search-way@1.1.0 --help` | Show help |
-| `npx -y search-way@1.1.0 --version` | Show the package version |
+| `npx -y search-way@1.1.1` | Start the MCP server; normally launched by your MCP client |
+| `npx -y search-way@1.1.1 setup` | Install and check browser dependencies |
+| `npx -y search-way@1.1.1 setup --with-deps` | Also install Linux system dependencies |
+| `npx -y search-way@1.1.1 config` | Print MCP configuration for the current operating system |
+| `npx -y search-way@1.1.1 --help` | Show help |
+| `npx -y search-way@1.1.1 --version` | Show the package version |
 
 ## Searching
 
@@ -129,6 +129,7 @@ To reuse a signed-in Google session, set `SEARCH_WAY_GOOGLE_PROFILE_DIR` to the 
 
 - Search prices are not guaranteed booking prices. Recheck availability, baggage, and payment conditions at the returned link.
 - Google reads the Cheapest tab and checks the displayed fare for the selected outbound and return flights. For Naver, verify the carriers and card-discount conditions in the original results.
+- When Google signals a traffic block, new Google requests pause for 60 seconds by default. HTTP 429 responses with a valid `Retry-After` supply the wait time. Naver searches continue.
 - Each provider returns one lowest quote per date pair, not every itinerary. The airline filter operates on captured results and may miss other combinations.
 - Browser changes, rate limits, and CAPTCHA can cause partial results. Rerun `setup` for missing browsers; reduce concurrency or use `SEARCH_WAY_NAVER_HEADLESS=0` when diagnosing failures.
 - Use this for personal searches. Avoid bulk or commercial scraping and follow the source sites' terms.

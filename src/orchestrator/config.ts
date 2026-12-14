@@ -16,7 +16,7 @@ export interface OrchestratorConfig {
   minDelayMs: number;
   maxDelayMs: number;
   random: () => number;
-  sleep: (milliseconds: number) => Promise<void>;
+  sleep: (milliseconds: number, signal?: AbortSignal) => Promise<void>;
   now: () => string;
   retryBaseDelayMs: number;
   retryPolicy: RetryPolicy;
@@ -46,8 +46,16 @@ const defaults: OrchestratorConfig = {
   minDelayMs: 500,
   maxDelayMs: 1500,
   random: Math.random,
-  sleep: (milliseconds) =>
-    new Promise((resolve) => setTimeout(resolve, milliseconds)),
+  sleep: (milliseconds, signal) => new Promise((resolve) => {
+    const finish = () => {
+      clearTimeout(timer);
+      signal?.removeEventListener("abort", finish);
+      resolve();
+    };
+    const timer = setTimeout(finish, milliseconds);
+    if (signal?.aborted) finish();
+    else signal?.addEventListener("abort", finish, { once: true });
+  }),
   now: () => new Date().toISOString(),
   retryBaseDelayMs: 1_000,
   retryPolicy: {

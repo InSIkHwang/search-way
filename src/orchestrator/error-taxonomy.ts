@@ -23,14 +23,15 @@ function asRaw(error: unknown): RawError {
 }
 
 function parseRetryAfter(raw: RawError, nowMs: number): number | undefined {
-  if (typeof raw.retryAfterMs === "number" && raw.retryAfterMs > 0) {
+  if (typeof raw.retryAfterMs === "number" && Number.isFinite(raw.retryAfterMs) && raw.retryAfterMs > 0) {
     return raw.retryAfterMs;
   }
   if (typeof raw.retryAfter !== "string") {
     return undefined;
   }
   if (/^\d+$/.test(raw.retryAfter)) {
-    return Number(raw.retryAfter) * 1_000;
+    const delayMs = Number(raw.retryAfter) * 1_000;
+    return Number.isFinite(delayMs) ? delayMs : undefined;
   }
   const dateMs = Date.parse(raw.retryAfter);
   const delayMs = dateMs - nowMs;

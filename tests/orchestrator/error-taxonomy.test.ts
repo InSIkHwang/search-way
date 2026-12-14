@@ -43,20 +43,14 @@ describe("classifyProviderError", () => {
     ).toBe(9_000);
   });
 
-  it("clamps an expired or invalid Retry-After to undefined", () => {
+  it.each([
+    { label: "invalid", retryAfter: "invalid" },
+    { label: "overflowing", retryAfter: "9".repeat(400) },
+    { label: "expired", retryAfter: "Mon, 13 Jul 2026 23:59:59 GMT" },
+  ])("ignores a $label Retry-After", ({ retryAfter }) => {
     expect(
       classifyProviderError(
-        { code: "provider_blocked", status: 429, retryAfter: "invalid" },
-        NOW,
-      ).retryAfterMs,
-    ).toBeUndefined();
-    expect(
-      classifyProviderError(
-        {
-          code: "provider_blocked",
-          status: 429,
-          retryAfter: "Mon, 13 Jul 2026 23:59:59 GMT",
-        },
+        { code: "provider_blocked", status: 429, retryAfter },
         NOW,
       ).retryAfterMs,
     ).toBeUndefined();

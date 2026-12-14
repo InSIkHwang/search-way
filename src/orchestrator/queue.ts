@@ -18,7 +18,7 @@ export interface SourceSchedulerOptions {
   minDelayMs: number;
   maxDelayMs: number;
   random: () => number;
-  sleep: (milliseconds: number) => Promise<void>;
+  sleep: (milliseconds: number, signal?: AbortSignal) => Promise<void>;
   now: () => string;
   retryBaseDelayMs: number;
   retryPolicy: RetryPolicy;
@@ -49,6 +49,8 @@ interface QueueTask {
 }
 
 const DEFAULT_TASK_KILL_GRACE_MS = 10_000;
+const GOOGLE_BLOCK_PAUSE_MS = 60_000;
+const MAX_TIMER_DELAY_MS = 2_147_483_647;
 
 /** Internal control-flow marker: the token aborted while the task ran. */
 class TaskCancelledError extends Error {
@@ -120,11 +122,11 @@ export class SourceScheduler {
     return Math.floor(minDelayMs + random() * (maxDelayMs - minDelayMs + 1));
   }
 
-  private async waitForPause(): Promise<void> {
-    const nowMs = Date.parse(this.options.now());
-    const waitMs = Math.max(0, this.pausedUntil - nowMs);
-    if (waitMs > 0) {
-      await this.options.sleep(waitMs);
+  private async waitForPause(token: ExecutionToken): Promise<void> {
+    while (!token.shouldStop() && !token.signal?.aborted) {
+      const waitMs = this.pausedUntil - Date.parse(this.options.now());
+      if (!(waitMs > 0)) return;
+      await this.options.sleep(Math.min(waitMs, MAX_TIMER_DELAY_MS), token.signal);
     }
   }
 
@@ -237,7 +239,7 @@ export class SourceScheduler {
       return;
     }
 
-    await this.waitForPause();
+    await this.waitForPause(item.token);
     if (item.token.shouldStop()) {
       item.resolve({ kind: "cancelled", source });
       return;
@@ -255,7 +257,7 @@ export class SourceScheduler {
         return;
       }
 
-      await this.waitForPause();
+      await this.waitForPause(item.token);
       if (item.token.shouldStop()) {
         item.resolve({ kind: "cancelled", source });
         return;
@@ -270,21 +272,21 @@ export class SourceScheduler {
           item.resolve({ kind: "cancelled", source });
           return;
         }
+        const nowMs = Date.parse(this.options.now());
+        const classified = classifyProviderError(error, nowMs);
+        const googleBlocked = source === "google" && classified.code === "provider_blocked";
+        if (googleBlocked) {
+          const pauseMs = classified.retryAfterMs || GOOGLE_BLOCK_PAUSE_MS;
+          this.pausedUntil = Math.max(this.pausedUntil, nowMs + pauseMs);
+        }
         await limiterHooks.afterFailure(source, error);
         if (attempt < retryPolicy.maxAttempts && retryPolicy.shouldRetry(error, attempt)) {
-          const classified = classifyProviderError(error, Date.parse(this.options.now()));
-          const retryNumber = attempt;
-          const exponentialMs =
-            this.options.retryBaseDelayMs * 2 ** (retryNumber - 1);
+          const exponentialMs = this.options.retryBaseDelayMs * 2 ** (attempt - 1);
           const jitteredMs = Math.round(exponentialMs * (0.5 + this.options.random()));
           const delayMs = Math.max(jitteredMs, classified.retryAfterMs ?? 0);
 
           if (classified.code === "provider_blocked" && classified.transient) {
-            const nowMs = Date.parse(this.options.now());
-            this.pausedUntil = Math.max(
-              this.pausedUntil,
-              nowMs + Math.max(jitteredMs, classified.retryAfterMs ?? 0),
-            );
+            this.pausedUntil = Math.max(this.pausedUntil, nowMs + delayMs);
           } else {
             await sleep(delayMs);
           }
