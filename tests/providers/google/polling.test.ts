@@ -1,4 +1,5 @@
 import { readFile } from "node:fs/promises";
+import type { Response } from "playwright";
 import { describe, expect, it, vi } from "vitest";
 import {
   PlaywrightGoogleClient,
@@ -180,5 +181,87 @@ describe("Google Cheapest round trips", () => {
       });
     expect(selectCheapest).toHaveBeenCalledOnce();
     expect(selectOutbound).toHaveBeenCalledWith(expectedIndex);
+  });
+
+  it.each([
+    { recoveringPanel: "outbound", recoveryDelay: 7_950, readable: true },
+    { recoveringPanel: "inbound", recoveryDelay: 6_000, readable: true },
+    { recoveringPanel: "outbound", recoveryDelay: 6_000, readable: false },
+  ] as const)("waits after error 13 on the $recoveringPanel panel (readable: $readable)", async ({
+    recoveringPanel, recoveryDelay, readable,
+  }) => {
+    vi.useFakeTimers();
+    try {
+      const response = (body?: string) => ({
+        url: () => "https://www.google.com/_/TravelFrontendUi/data/GetShoppingResults",
+        status: () => 200,
+        text: async () => {
+          if (body === undefined) throw new Error("Response body unavailable");
+          return body;
+        },
+      } as Response);
+      const failure = response('[["wrb.fr",null,null,null,null,[13,null,[["type.googleapis.com/travel.frontend.flights.ErrorResponse",[]]]]]]');
+      const success = response(readable ? '[["wrb.fr",null,"results"]]' : undefined);
+      let receiveResponse: (response: Response) => void;
+      let panel: "outbound" | "inbound" = "outbound";
+      let waiting = false;
+      let polls = 0;
+      let url = "about:blank";
+      const loadPanel = () => {
+        waiting = panel === recoveringPanel;
+        receiveResponse(waiting ? failure : success);
+        if (waiting) {
+          setTimeout(() => {
+            waiting = false;
+            receiveResponse(success);
+          }, recoveryDelay);
+        }
+      };
+      const page = {
+        on: (_event: string, listener: typeof receiveResponse) => { receiveResponse = listener; },
+        goto: vi.fn(async (destination: string) => {
+          url = destination;
+          loadPanel();
+        }),
+        url: () => url,
+        close: vi.fn(async () => undefined),
+        locator: () => ({
+          innerText: async () => "",
+          nth: () => ({ click: async () => { panel = "inbound"; loadPanel(); } }),
+        }),
+        evaluate: async () => {
+          if (recoveringPanel === "outbound" && ++polls === 2) {
+            throw new Error("page.evaluate: Execution context was destroyed, most likely because of a navigation");
+          }
+          return {
+            rows: waiting && readable ? [] : [flight(0, "비엣젯항공", 395_421)],
+            loading: false,
+            cheapest: "true",
+            message: waiting && readable ? "반환된 결과가 없습니다" : "",
+          };
+        },
+      };
+      const browser = {
+        newContext: async () => ({ newPage: async () => page, close: async () => undefined }),
+        close: async () => undefined,
+      };
+      const factory = new ProductionGoogleBrowserFactory({
+        launch: async () => browser,
+        env: { SEARCH_WAY_ALLOW_LIVE_NETWORK: "1" },
+      });
+      const provider = new GoogleFlightProvider(new PlaywrightGoogleClient(factory));
+      const result = expect(provider.findDirectRoundTrip(input));
+      const quote = readable
+        ? result.resolves.toMatchObject({ price: 395_421 })
+        : result.rejects.toMatchObject({ cause: { rpcStatus: 13 } });
+
+      await vi.advanceTimersByTimeAsync(5_500);
+      expect(page.close).not.toHaveBeenCalled();
+      await vi.advanceTimersByTimeAsync(4_000);
+      await quote;
+      expect(page.goto).toHaveBeenCalledOnce();
+    } finally {
+      vi.useRealTimers();
+    }
   });
 });

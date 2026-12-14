@@ -100,7 +100,7 @@ export function classifyProviderError(
     && typeof cause.rpcStatus === "number") {
     return {
       code: "provider_error",
-      transient: cause.rpcStatus === 14,
+      transient: cause.rpcStatus === 13 || cause.rpcStatus === 14,
       message: `Google Flights returned search error ${cause.rpcStatus}`,
     };
   }

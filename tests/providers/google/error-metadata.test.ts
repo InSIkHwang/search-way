@@ -115,7 +115,7 @@ describe("Google Shopping errors", () => {
       body: flightErrorBody,
       cachedFare: false,
       code: "provider_error",
-      transient: false,
+      transient: true,
       message: "Google Flights returned search error 13",
     },
     {
@@ -124,7 +124,7 @@ describe("Google Shopping errors", () => {
       body: flightErrorBody,
       cachedFare: true,
       code: "provider_error",
-      transient: false,
+      transient: true,
       message: "Google Flights returned search error 13",
     },
     {
@@ -179,7 +179,13 @@ describe("Google Shopping errors", () => {
     });
     const client = new PlaywrightGoogleClient(factory);
 
-    await expect(client.search(input).catch((error: unknown) => classifyProviderError(error, 0)))
-      .resolves.toEqual({ code, transient, message, ...metadata });
-  }, 1_000);
+    vi.useFakeTimers();
+    try {
+      const result = client.search(input).catch((error: unknown) => classifyProviderError(error, 0));
+      await vi.runAllTimersAsync();
+      await expect(result).resolves.toEqual({ code, transient, message, ...metadata });
+    } finally {
+      vi.useRealTimers();
+    }
+  });
 });

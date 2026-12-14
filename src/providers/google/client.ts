@@ -5,7 +5,12 @@ import { extractGoogleDirectCandidates, isGoogleResultsReady, matchesAirline, ty
 
 import { ProviderFailure } from "./failures.js";
 
-import { googleHttpFailure, googleShoppingFailure, isGoogleShoppingResponse } from "./shopping-response.js";
+import {
+  googleHttpFailure,
+  isGoogleShoppingResponse,
+  readGoogleShoppingResponse,
+  type GoogleShoppingResult,
+} from "./shopping-response.js";
 import type { Page, Response } from "playwright";
 
 
@@ -471,6 +476,7 @@ async function waitForReadyHtml(
 const FLIGHT_ROW_SELECTOR = "li.pIav2d";
 const RESULT_POLL_MS = 300;
 const UNPRICED_FARE_WAIT_MS = 5_000;
+const SHOPPING_ERROR_GRACE_MS = 8_000;
 const RETURN_PANEL_TIMEOUT_MS = 12_000;
 const CHEAPEST_TAB_NAME = /^(최저가|Cheapest)/i;
 const UNPRICED_DIRECT_FARE = /총 가격 정보가 제공되지 않습니다.*직항|total price unavailable.*nonstop/i;
@@ -530,49 +536,79 @@ async function waitForFlightRows(
 ): Promise<FlightRow[]> {
   const deadline = Date.now() + timeoutMs;
   let clickedCheapest = false;
-  let previous: string | undefined;
+  let previous: { signature: string; response: Response | undefined } | undefined;
   let unpricedSince: number | undefined;
+  let checked: { response: Response; result: GoogleShoppingResult } | undefined;
+  let recovery: { error: ProviderFailure; until: number } | undefined;
   while (Date.now() < deadline) {
     throwIfAborted(signal);
     const httpFailure = shopping.latest && googleHttpFailure(shopping.latest);
     if (httpFailure) throw httpFailure;
-    const list = await readResultList(page, origin, destination);
-    assertNotBlocked(list.message);
-    if (!list.loading && /반환된 결과가 없습니다|no results (?:were )?returned/i.test(list.message)) {
-      throw await googleShoppingFailure(shopping.latest)
-        ?? new ProviderFailure("provider_error", "Google did not return flight results", {
-          cause: { code: "GOOGLE_EMPTY_RESULTS" },
-        });
-    }
-    if (options.preferCheapest && list.cheapest !== "true") {
+    const list = await readResultList(page, origin, destination).catch((error: unknown) => {
+      // Google can redirect its search URL while the current document is read.
+      if (error instanceof Error && error.message.includes("Execution context was destroyed")) return undefined;
+      throw error;
+    });
+    if (list) assertNotBlocked(list.message);
+    const emptyResults = list && !list.loading
+      && /반환된 결과가 없습니다|no results (?:were )?returned/i.test(list.message);
+    const response = shopping.latest;
+    let stableRows = false;
+    if (list && !emptyResults && options.preferCheapest && list.cheapest !== "true") {
+      previous = undefined;
       if (!clickedCheapest && list.cheapest === "false" && list.rows.length > 0) {
         shopping.latest = undefined;
         await page.getByRole("tab", { name: CHEAPEST_TAB_NAME }).click({ timeout: 5_000 });
         clickedCheapest = true;
       }
-    } else if (!list.loading && list.rows.length > 0) {
+    } else if (list && !list.loading && list.rows.length > 0) {
       // After the loading indicator clears, wait for the visible flight prices
       // to agree across two reads. Unrelated parts of the page can keep changing.
       const signature = list.rows.map((row) => row.label).join("\n");
       unpricedSince = hasUnpricedDirectFlight(list.rows, options.airline)
         ? unpricedSince ?? Date.now()
         : undefined;
-      if (signature === previous
-        && (unpricedSince === undefined || Date.now() - unpricedSince >= UNPRICED_FARE_WAIT_MS)) {
-        // Cached rows can survive a failed refresh. Verify the search for
-        // this panel before returning its displayed price.
-        const shoppingFailure = await googleShoppingFailure(shopping.latest);
-        if (shoppingFailure) throw shoppingFailure;
-        return list.rows;
-      }
-      previous = signature;
-      await sleep(RESULT_POLL_MS);
-      continue;
+      stableRows = signature === previous?.signature && response === previous.response
+        && (unpricedSince === undefined || Date.now() - unpricedSince >= UNPRICED_FARE_WAIT_MS);
+      previous = { signature, response };
+    } else {
+      previous = undefined;
+      if (!list) unpricedSince = undefined;
     }
-    previous = undefined;
+
+    const expiredError = recovery && Date.now() >= recovery.until ? recovery.error : undefined;
+    if (emptyResults || stableRows || expiredError) {
+      const latest = shopping.latest;
+      if (latest && checked?.response !== latest) {
+        checked = { response: latest, result: await readGoogleShoppingResponse(latest) };
+        throwIfAborted(signal);
+      }
+      if (latest === shopping.latest) {
+        const result = latest && checked?.result;
+        const failure = result?.failure;
+        if (failure) {
+          const cause: unknown = failure.cause;
+          if (typeof cause !== "object" || cause === null
+            || !("rpcStatus" in cause) || cause.rpcStatus !== 13) throw failure;
+          recovery ??= { error: failure, until: Date.now() + SHOPPING_ERROR_GRACE_MS };
+        } else if (list && stableRows && response === latest && (!recovery || result?.readable)) {
+          // A failed refresh can leave cached rows visible. Require a new
+          // successful response before using any rows after error 13.
+          return list.rows;
+        } else if (emptyResults && !recovery) {
+          throw new ProviderFailure("provider_error", "Google did not return flight results", {
+            cause: { code: "GOOGLE_EMPTY_RESULTS" },
+          });
+        }
+        if (expiredError && !result?.readable) throw expiredError;
+      }
+    }
     await sleep(RESULT_POLL_MS);
   }
-  throw await googleShoppingFailure(shopping.latest)
+  const response = shopping.latest;
+  const result = response && (checked?.response === response ? checked.result : await readGoogleShoppingResponse(response));
+  throw result?.failure
+    ?? recovery?.error
     ?? new ProviderFailure("provider_error", "Google flight results did not become ready");
 }
 

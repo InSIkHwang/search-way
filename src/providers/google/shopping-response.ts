@@ -44,13 +44,23 @@ function readFlightErrorStatus(body: string): number | undefined {
   return undefined;
 }
 
-export async function googleShoppingFailure(response: Response | undefined): Promise<ProviderFailure | undefined> {
-  if (response === undefined) return undefined;
+export interface GoogleShoppingResult {
+  failure?: ProviderFailure;
+  readable: boolean;
+}
+
+export async function readGoogleShoppingResponse(response: Response): Promise<GoogleShoppingResult> {
   const httpFailure = googleHttpFailure(response);
-  if (httpFailure) return httpFailure;
-  const status = readFlightErrorStatus(await response.text().catch(() => ""));
-  if (status === undefined) return undefined;
-  return new ProviderFailure("provider_error", `Google Flights returned search error ${status}`, {
-    cause: { code: "GOOGLE_SHOPPING_RPC_ERROR", rpcStatus: status },
-  });
+  if (httpFailure) return { failure: httpFailure, readable: false };
+  const body = await response.text().catch(() => "");
+  const status = readFlightErrorStatus(body);
+  if (status === undefined) {
+    return { readable: response.status() >= 200 && response.status() < 300 && body.trim() !== "" };
+  }
+  return {
+    failure: new ProviderFailure("provider_error", `Google Flights returned search error ${status}`, {
+      cause: { code: "GOOGLE_SHOPPING_RPC_ERROR", rpcStatus: status },
+    }),
+    readable: false,
+  };
 }

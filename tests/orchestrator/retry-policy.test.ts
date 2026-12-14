@@ -20,7 +20,10 @@ const schedulerOptions = (
 });
 
 describe("Phase 4 retry through global SourceScheduler", () => {
-  it("uses deterministic 1s, 2s, 4s delays and four total attempts", async () => {
+  it.each([
+    { code: "provider_timeout" },
+    { code: "provider_error", cause: { code: "GOOGLE_SHOPPING_RPC_ERROR", rpcStatus: 13 } },
+  ])("uses deterministic 1s, 2s, 4s delays and four total attempts for $code", async (error) => {
     const sleep = vi.fn(async () => undefined);
     const config = createOrchestratorConfig({
       minDelayMs: 0,
@@ -31,7 +34,7 @@ describe("Phase 4 retry through global SourceScheduler", () => {
     });
     expect(config.retryBaseDelayMs).toBe(1_000);
     const scheduler = new SourceScheduler(schedulerOptions(config, { sleep }));
-    const provider = vi.fn().mockRejectedValue({ code: "provider_timeout" });
+    const provider = vi.fn().mockRejectedValue(error);
 
     await expect(scheduler.add(
       provider,
